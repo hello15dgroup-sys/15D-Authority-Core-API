@@ -1,19 +1,20 @@
 # Environment and secrets
 
-## Required Worker configuration
+## Authority Core Worker
 
-| Name | Type | Purpose |
-|---|---|---|
-| SUPABASE_URL | Variable | Supabase project URL |
-| SUPABASE_SERVICE_ROLE_KEY | Secret | Service-role key; never commit |
-| ALLOWED_ORIGINS | Variable | Comma-separated exact frontend origins |
+Variables:
+- `SUPABASE_URL`
+- `ALLOWED_ORIGINS` — comma-separated exact browser origins
+- `AUTHORITY_ADMIN_ROLE` — defaults to the existing DB role `strategic_lead` for backward compatibility
 
-## Existing service bindings / settings to inventory
+Secrets:
+- `SUPABASE_SERVICE_ROLE_KEY`
+- `AUTHORITY_OPERATIONAL_PASSWORD_HASH` — PBKDF2 SHA-256 hash in the existing format `pbkdf2$iterations$saltBase64$hashBase64`
 
-Before production cutover, compare the old Worker configuration for any additional bindings, routes, compatibility flags, cron triggers, custom domains, observability settings, or secrets. The new Worker must not assume these are recreated automatically.
+Never paste secrets into chat, commit them, or expose them in frontend variables.
 
-## Assist API
+## Authority Assist Worker
 
-Configure AUTHORITY_CORE_URL on the Assist Worker to the deployed Core API URL. Keep its existing Supabase settings and allowed-origin configuration unless the Assist API contract review identifies a required change.
+Keep its existing `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `AUTHORITY_CORE_URL`, and `ALLOWED_ORIGINS` configuration. Point `AUTHORITY_CORE_URL` to the deployed Core Worker after staging verification. Assist validates Core-issued session hashes; it does not own the Strategic Authority session lifecycle.
 
-Do not paste secrets into chat or commit them to Git.
+ICC staff provisioning requires a separately authorised Operations Lead identity and must not be enabled until the ICC staff table / Supabase Auth provisioning contract is verified against the live schema.
