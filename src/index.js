@@ -73,6 +73,7 @@ async function db(env, path, init={}) {
   if (raw) { try { data=JSON.parse(raw); } catch { data=raw; } }
   if (!res.ok) {
     console.error("Authority database request failed",{status:res.status,path,db_code:data?.code || null});
+    if (res.status===400 && /AUTHORITY_INVALID_MISSION_ID/.test(String(data?.message || data?.details || ""))) throw new ApiError("AUTHORITY_MISSION_NOT_FOUND","No mission matches the supplied mission identifier.",404);
     if (res.status===404) throw new ApiError("AUTHORITY_RECORD_NOT_FOUND","The requested record was not found.",404);
     if (res.status===429 || res.status>=500) throw new ApiError("AUTHORITY_DATABASE_UNAVAILABLE","Authority database is temporarily unavailable.",503);
     throw new ApiError("AUTHORITY_DATABASE_OPERATION_FAILED","Authority database operation failed.",500);
@@ -96,7 +97,7 @@ async function resolveMissionId(env, supplied) {
   let canonical;
   try { canonical=await rpc(env,"resolve_mission_id",{p_identifier:identifier}); }
   catch (e) {
-    if (e instanceof ApiError && e.status===503) throw e;
+    if (e instanceof ApiError && (e.status===404 || e.code==="AUTHORITY_MISSION_NOT_FOUND")) throw e;
     throw new ApiError("AUTHORITY_MISSION_ID_RESOLUTION_FAILED","Mission identifier could not be resolved.",503);
   }
   if (typeof canonical !== "string" || !canonical.trim()) {
@@ -155,10 +156,22 @@ async function authenticate(req,env) {
   });
   return {sessionId:session.session_id,actor};
 }
-async function audit(env,actor,action,missionId,details,rid) {
-  await db(env,"strategic_authority_audit",{method:"POST",headers:{Prefer:"return=minimal"},body:JSON.stringify({
-    actor_id:actor.id,mission_id:missionId||null,action,details:details||{},request_id:rid,created_at:new Date().toISOString()
-  })});
+async function audit(env,actor,action,missionId,details,rid,targetType="mission",targetId=missionId) {
+  await db(env,"strategic_authority_audit",{
+    method:"POST",
+    headers:{Prefer:"return=minimal"},
+    body:JSON.stringify({
+      actor_id:String(actor.id),
+      mission_id:missionId||null,
+      action,
+      target_type:targetType,
+      target_id:targetId||null,
+      previous_state:{},
+      new_state:details||{},
+      reason:typeof details?.reason==="string"?details.reason:null,
+      request_id:rid
+    })
+  });
 }
 async function missionQuery(env, table, missionId, extra={}) {
   const q=new URLSearchParams({select:"*",mission_id:"eq."+missionId,...extra});
@@ -205,35 +218,44 @@ async function listMissions(env,url) {
   return {missions:rows||[],limit,offset};
 }
 async function settlementQueue(env) {
-  const q=new URLSearchParams({select:"id,title,cur,amount_raw,amount_formatted,status,type,created_at,mission_id,bank_evidence_id",type:"eq.INBOUND",order:"created_at.desc",limit:"100"});
+  const q=new URLSearchParams({
+    select:"id,title,cur,amount_raw,amount_formatted,status,type,created_at,mission_id,bank_evidence_id",
+    type:"eq.INBOUND",order:"created_at.desc",limit:"100"
+  });
   const transactions=await db(env,"payment_transactions?"+q);
   const evidenceIds=[...new Set((transactions||[]).map(x=>x.bank_evidence_id).filter(Boolean))];
   let bankEvidence=[];
   if(evidenceIds.length) {
     const eq=new URLSearchParams({
       select:"id,provider_code,external_transaction_id,provider_reference,bank_reference,source_bank_name,source_account_name,source_account_number_masked,destination_bank_name,destination_account_number_masked,amount,currency,transaction_status,initiated_at,occurred_at,settled_at,payload_hash",
-      id:"in.("+evidenceIds.join(",")+")",
-      transaction_status:"eq.SETTLED"
+      id:"in.("+evidenceIds.join(",")+")",transaction_status:"eq.SETTLED"
     });
     bankEvidence=await db(env,"bank_transaction_evidence?"+eq);
   }
-  // Keep the ordinary unverified queue, but also resolve every mission linked
-  // to an inbound transaction regardless of payment_verified.
+  const missionSelect="id,mission_uuid,client_name,client_email,status,payment_status,payment_verified,payment_verified_at,gross_client_quote,estimated_lower,estimated_upper,created_at";
   const unverifiedQ=new URLSearchParams({
-    select:"id,mission_uuid,client_name,client_email,status,payment_status,payment_verified,payment_verified_at,gross_client_quote,estimated_lower,estimated_upper,created_at",
-    payment_verified:"eq.false",order:"created_at.desc",limit:"100"
+    select:missionSelect,payment_verified:"eq.false",order:"created_at.desc",limit:"100"
   });
   const unverified=await db(env,"missions?"+unverifiedQ);
   const linkedRefs=[...new Set((transactions||[]).map(x=>x.mission_id).filter(Boolean).map(String))];
-  const linked=await Promise.all(linkedRefs.map(async ref=>{
-    const canonical=await resolveMissionId(env,ref);
-    const mq=new URLSearchParams({select:"id,mission_uuid,client_name,client_email,status,payment_status,payment_verified,payment_verified_at,gross_client_quote,estimated_lower,estimated_upper,created_at",id:"eq."+canonical,limit:"1"});
-    const rows=await db(env,"missions?"+mq);
-    return rows?.[0]||null;
+  const resolved=await Promise.all(linkedRefs.map(async ref=>{
+    try {
+      const canonical=await resolveMissionId(env,ref);
+      const mq=new URLSearchParams({select:missionSelect,id:"eq."+canonical,limit:"1"});
+      const rows=await db(env,"missions?"+mq);
+      return {mission:rows?.[0]||null,unresolved:null};
+    } catch(error) {
+      return {mission:null,unresolved:ref};
+    }
   }));
   const byId=new Map();
-  for(const mission of [...(unverified||[]),...linked.filter(Boolean)]) byId.set(String(mission.id),mission);
-  return {transactions:transactions||[],bank_evidence:bankEvidence||[],missions:[...byId.values()]};
+  for(const mission of [...(unverified||[]),...resolved.map(x=>x.mission).filter(Boolean)]) byId.set(String(mission.id),mission);
+  return {
+    transactions:transactions||[],
+    bank_evidence:bankEvidence||[],
+    missions:[...byId.values()],
+    unresolved_mission_ids:resolved.map(x=>x.unresolved).filter(Boolean)
+  };
 }
 
 async function login(req,env,rid) {
@@ -254,7 +276,7 @@ async function handle(req,env) {
     try{return await login(req,env,rid);}catch(e){return fail(req,env,rid,e.status||500,e.code||"AUTHORITY_LOGIN_FAILED",e.message||"Login failed.");}
   }
   if(method==="POST"&&path==="/v1/authority/logout") {
-    try { const auth=await authenticate(req,env); await db(env,"strategic_authority_sessions?session_id=eq."+encodeURIComponent(auth.sessionId),{method:"PATCH",headers:{Prefer:"return=minimal"},body:JSON.stringify({revoked_at:new Date().toISOString(),revocation_reason:"USER_LOGOUT"})}); return ok(req,env,rid,{message:"Strategic Authority session revoked."}); }
+    try { const auth=await authenticate(req,env); await db(env,"strategic_authority_sessions?session_id=eq."+encodeURIComponent(auth.sessionId),{method:"PATCH",headers:{Prefer:"return=minimal"},body:JSON.stringify({revoked_at:new Date().toISOString(),revoke_reason:"USER_LOGOUT"})}); return ok(req,env,rid,{message:"Strategic Authority session revoked."}); }
     catch(e){return fail(req,env,rid,e.status||500,e.code||"AUTHORITY_LOGOUT_FAILED",e.message||"Logout failed.");}
   }
   let auth;
@@ -268,7 +290,6 @@ async function handle(req,env) {
       const evidence=requiredString(body.bank_evidence_id,"bank_evidence_id",80);\n      if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(evidence)) throw new ApiError("AUTHORITY_INVALID_BANK_EVIDENCE_ID","Bank evidence identifier must be a UUID.");
       const amount=requiredNumber(body.actual_settled_amount,"actual_settled_amount");
       const result=await rpc(env,"verify_strategic_authority_settlement",{p_mission_id:id,p_bank_evidence_id:evidence,p_actual_settled_amount:amount});
-      await audit(env,auth.actor,"BANK_SETTLEMENT_VERIFIED",id,{bank_evidence_id:evidence,actual_settled_amount:amount},rid);
       return ok(req,env,rid,{verification:result,message:"Bank settlement verification submitted."});
     }
     const match=path.match(/^\/v1\/authority\/missions\/([^/]+)(?:\/(payments\/manual-settlement|payments|assurance|readiness|audit))?$/);
@@ -280,17 +301,31 @@ async function handle(req,env) {
       if(method==="GET"&&match[2]==="audit") return ok(req,env,rid,await missionAudit(env,identifier));
       if(method==="GET"&&match[2]==="readiness") {
         const id=await resolveMissionId(env,identifier);
-        try { const readiness=await rpc(env,"authority_get_mission_readiness",{p_mission_id:id}); return ok(req,env,rid,{mission_id:id,readiness,activation_authorized:false}); }
-        catch { return ok(req,env,rid,{mission_id:id,readiness:{status:"NOT_COMPUTED",code:"AUTHORITY_READINESS_ENGINE_NOT_CONFIGURED"},activation_authorized:false}); }
+        return ok(req,env,rid,{mission_id:id,readiness:{status:"NOT_COMPUTED",code:"AUTHORITY_READINESS_ENGINE_NOT_CONFIGURED",explanation:"No authoritative readiness RPC is installed in the connected database. No readiness or activation approval is inferred."},activation_authorized:false});
       }
       if(method==="POST"&&match[2]==="assurance") {
         const id=await resolveMissionId(env,identifier), body=await readBody(req);
         if(!PILLARS.includes(body.pillar)||!STATUSES.includes(body.status)||!SOURCES.includes(body.source_type)) throw new ApiError("AUTHORITY_INVALID_ASSURANCE_INPUT","Pillar, status or source type is not supported.");
         const source=requiredString(body.source_reference,"source_reference",1000), reason=requiredString(body.reason,"reason",2000);\n        if(body.evidence_payload!==undefined && (!body.evidence_payload || typeof body.evidence_payload!=="object" || Array.isArray(body.evidence_payload))) throw new ApiError("AUTHORITY_INVALID_EVIDENCE_PAYLOAD","Evidence payload must be a JSON object.");
         let validUntil=null; if(body.valid_until){const d=new Date(body.valid_until);if(!Number.isFinite(d.getTime())||d.getTime()<=Date.now())throw new ApiError("AUTHORITY_INVALID_VALIDITY_PERIOD","Validity date must be in the future.");validUntil=d.toISOString();}
-        const result=await rpc(env,"authority_record_assurance",{p_mission_id:id,p_actor_id:auth.actor.id,p_pillar:body.pillar,p_status:body.status,p_source_type:body.source_type,p_source_reference:source,p_reason:reason,p_valid_until:validUntil,p_evidence_payload:body.evidence_payload||{}});
-        await audit(env,auth.actor,"MISSION_ASSURANCE_RECORDED",id,{pillar:body.pillar,status:body.status,source_type:body.source_type,source_reference:source},rid);
-        return ok(req,env,rid,{assurance:result,message:"Operational assurance decision recorded."},201);
+        const inserted=await db(env,"mission_assurance_evidence",{
+          method:"POST",
+          headers:{Prefer:"return=representation"},
+          body:JSON.stringify({
+            mission_id:id,pillar:body.pillar,evidence_type:"STRATEGIC_AUTHORITY_REVIEW",
+            evidence_status:body.status,source_type:body.source_type,source_reference:source,
+            observed_at:new Date().toISOString(),valid_until:validUntil,verified_by:String(auth.actor.id),
+            idempotency_key:uuid(),
+            evidence_payload:{...(body.evidence_payload||{}),reason,request_id:rid}
+          })
+        });
+        const evidence=inserted?.[0]||null;
+        if(!evidence) throw new ApiError("AUTHORITY_ASSURANCE_WRITE_FAILED","Assurance evidence was not returned after insertion.",503);
+        await audit(env,auth.actor,"MISSION_ASSURANCE_RECORDED",id,{
+          pillar:body.pillar,status:body.status,source_type:body.source_type,
+          source_reference:source,reason,target_id:evidence.id
+        },rid,"mission_assurance_evidence",String(evidence.id));
+        return ok(req,env,rid,{assurance:evidence,message:"Operational assurance decision recorded."},201);
       }
       if(method==="POST"&&match[2]==="payments/manual-settlement") {
         const id=await resolveMissionId(env,identifier), b=await readBody(req);
