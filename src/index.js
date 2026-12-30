@@ -287,7 +287,8 @@ async function handle(req,env) {
     if(method==="GET"&&path==="/v1/authority/missions") return ok(req,env,rid,await listMissions(env,url));
     if(method==="POST"&&path==="/v1/authority/settlements/verify") {
       const body=await readBody(req), id=await resolveMissionId(env,requiredString(body.mission_id,"mission_id",160));
-      const evidence=requiredString(body.bank_evidence_id,"bank_evidence_id",80);\n      if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(evidence)) throw new ApiError("AUTHORITY_INVALID_BANK_EVIDENCE_ID","Bank evidence identifier must be a UUID.");
+      const evidence=requiredString(body.bank_evidence_id,"bank_evidence_id",80);
+      if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(evidence)) throw new ApiError("AUTHORITY_INVALID_BANK_EVIDENCE_ID","Bank evidence identifier must be a UUID.");
       const amount=requiredNumber(body.actual_settled_amount,"actual_settled_amount");
       const result=await rpc(env,"verify_strategic_authority_settlement",{p_mission_id:id,p_bank_evidence_id:evidence,p_actual_settled_amount:amount});
       return ok(req,env,rid,{verification:result,message:"Bank settlement verification submitted."});
@@ -306,7 +307,8 @@ async function handle(req,env) {
       if(method==="POST"&&match[2]==="assurance") {
         const id=await resolveMissionId(env,identifier), body=await readBody(req);
         if(!PILLARS.includes(body.pillar)||!STATUSES.includes(body.status)||!SOURCES.includes(body.source_type)) throw new ApiError("AUTHORITY_INVALID_ASSURANCE_INPUT","Pillar, status or source type is not supported.");
-        const source=requiredString(body.source_reference,"source_reference",1000), reason=requiredString(body.reason,"reason",2000);\n        if(body.evidence_payload!==undefined && (!body.evidence_payload || typeof body.evidence_payload!=="object" || Array.isArray(body.evidence_payload))) throw new ApiError("AUTHORITY_INVALID_EVIDENCE_PAYLOAD","Evidence payload must be a JSON object.");
+        const source=requiredString(body.source_reference,"source_reference",1000), reason=requiredString(body.reason,"reason",2000);
+        if(body.evidence_payload!==undefined && (!body.evidence_payload || typeof body.evidence_payload!=="object" || Array.isArray(body.evidence_payload))) throw new ApiError("AUTHORITY_INVALID_EVIDENCE_PAYLOAD","Evidence payload must be a JSON object.");
         let validUntil=null; if(body.valid_until){const d=new Date(body.valid_until);if(!Number.isFinite(d.getTime())||d.getTime()<=Date.now())throw new ApiError("AUTHORITY_INVALID_VALIDITY_PERIOD","Validity date must be in the future.");validUntil=d.toISOString();}
         const inserted=await db(env,"mission_assurance_evidence",{
           method:"POST",
