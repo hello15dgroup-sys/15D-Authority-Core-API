@@ -1,30 +1,42 @@
-# 15D Authority Core API
+# 15D Wings™ Strategic Authority Core API
 
-Cloudflare Worker for the 15D Wings Strategic Authority system.
+Canonical Strategic Authority API. This Worker owns Strategic Authority login/logout sessions and core authority operations. Authority Assist remains a separate supplemental compatibility and ICC operations service.
 
-## Scope
+## Mission identity contract
 
-The Core API is the single authority for:
-- Strategic Authority authentication and session lifecycle
-- Authority identity and role enforcement
-- Mission inspection and mission-linked records
-- Settlement verification and manual settlement workflows
-- Assurance evidence review
-- Mission readiness (advisory only; this API does not activate missions)
-- Authority audit history
+The connected database contract is `missions.id` TEXT and `missions.mission_uuid` UUID. Every mission-scoped route accepts either identifier as an opaque string, calls `rpc/resolve_mission_id` with `{ "p_identifier": "<supplied-id>" }`, and then uses only the returned canonical TEXT `missions.id` for every query and RPC. No endpoint casts a path parameter to UUID or assumes `missions.id` is a UUID.
 
-The companion Authority Assist API remains a compatibility/recovery layer. It must validate sessions against this Core API and must not create a second identity or session authority.
+This resolver is applied consistently to mission detail, payment history, manual settlement, bank settlement verification, assurance, readiness, audit, and settlement queue joins. The settlement queue also retains the unverified mission list and includes linked missions even if their payment flag is already verified.
 
-## Deployment
+## Core routes
 
-1. Create a Cloudflare Worker named `authority` from this repository.
-2. Set the Worker entry point to `src/index.js`.
-3. Configure the non-secret variables and secrets listed in `docs/ENVIRONMENT.md`.
-4. Deploy to a staging Worker first.
-5. Run the smoke tests in `docs/TESTING.md` before production cutover.
+- `GET /health`
+- `POST /v1/authority/login`
+- `POST /v1/authority/logout`
+- `GET /v1/authority/settlements`
+- `GET /v1/authority/missions`
+- `GET /v1/authority/missions/:missionRef`
+- `GET /v1/authority/missions/:missionRef/payments`
+- `POST /v1/authority/missions/:missionRef/payments/manual-settlement`
+- `POST /v1/authority/settlements/verify`
+- `GET|POST /v1/authority/missions/:missionRef/assurance`
+- `GET /v1/authority/missions/:missionRef/readiness`
+- `GET /v1/authority/missions/:missionRef/audit`
 
-Never commit Supabase service-role credentials or other secrets.
+Readiness is advisory only. No endpoint activates a mission.
 
-## Current status
+## Authentication
 
-Initial repository scaffold. The uploaded v3.0.2 source is the migration baseline and must be ported and verified against the existing Supabase schema/RPC definitions before production deployment.
+Core issues opaque random bearer tokens, stores only lowercase hexadecimal SHA-256 token hashes in `strategic_authority_sessions`, and validates revocation/expiry on every protected request. The existing database role defaults to `strategic_lead` for compatibility and is configurable with `AUTHORITY_ADMIN_ROLE`. This legacy database role value is not the ICC Operations Lead role.
+
+## Authority Assist boundary
+
+Authority Assist stays separate. It validates Core-issued sessions and owns supplemental compatibility/recovery routes. ICC Operations Lead creation and ICC staff lifecycle belong in Assist, with role-gated provisioning and ICC session validation. Assist must not issue or replace Strategic Authority Core sessions. Core does not create ICC staff accounts.
+
+## Configuration
+
+Variables: `SUPABASE_URL`, `ALLOWED_ORIGINS`, optional `AUTHORITY_ADMIN_ROLE`.
+
+Secrets: `SUPABASE_SERVICE_ROLE_KEY`, `AUTHORITY_OPERATIONAL_PASSWORD_HASH`.
+
+Do not expose service-role credentials or password hashes to browser code. This Worker does not alter Supabase schema or existing records.
