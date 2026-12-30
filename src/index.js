@@ -345,3 +345,4 @@ async function handle(req,env) {
   }
 }
 export default { fetch: handle };
+export { resolveMissionId };
