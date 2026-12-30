@@ -29,7 +29,7 @@ function reply(request, env, requestId, status, body) {
     headers.set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Request-ID");
     headers.set("Access-Control-Max-Age", "86400");
   }
-  return new Response(JSON.stringify(body), {status, headers});
+  return new Response(status === 204 ? null : JSON.stringify(body), {status, headers});
 }
 function ok(req, env, rid, data, status=200) {
   return reply(req, env, rid, status, {success:true, version:VERSION, data, request_id:rid});
@@ -207,13 +207,35 @@ async function listMissions(env,url) {
 async function settlementQueue(env) {
   const q=new URLSearchParams({select:"id,title,cur,amount_raw,amount_formatted,status,type,created_at,mission_id,bank_evidence_id",type:"eq.INBOUND",order:"created_at.desc",limit:"100"});
   const transactions=await db(env,"payment_transactions?"+q);
-  const missionIds=[...new Set((transactions||[]).map(x=>x.mission_id).filter(Boolean))];
-  const missions=await Promise.all(missionIds.map(async identifier=>{
-    try { const id=await resolveMissionId(env,String(identifier)); const rows=await db(env,"missions?"+new URLSearchParams({select:"*",id:"eq."+id,limit:"1"})); return rows?.[0]||null; }
-    catch(e){ console.error("Settlement queue mission resolution failed",{identifier,code:e.code||"UNKNOWN"}); return null; }
+  const evidenceIds=[...new Set((transactions||[]).map(x=>x.bank_evidence_id).filter(Boolean))];
+  let bankEvidence=[];
+  if(evidenceIds.length) {
+    const eq=new URLSearchParams({
+      select:"id,provider_code,external_transaction_id,provider_reference,bank_reference,source_bank_name,source_account_name,source_account_number_masked,destination_bank_name,destination_account_number_masked,amount,currency,transaction_status,initiated_at,occurred_at,settled_at,payload_hash",
+      id:"in.("+evidenceIds.join(",")+")",
+      transaction_status:"eq.SETTLED"
+    });
+    bankEvidence=await db(env,"bank_transaction_evidence?"+eq);
+  }
+  // Keep the ordinary unverified queue, but also resolve every mission linked
+  // to an inbound transaction regardless of payment_verified.
+  const unverifiedQ=new URLSearchParams({
+    select:"id,mission_uuid,client_name,client_email,status,payment_status,payment_verified,payment_verified_at,gross_client_quote,estimated_lower,estimated_upper,created_at",
+    payment_verified:"eq.false",order:"created_at.desc",limit:"100"
+  });
+  const unverified=await db(env,"missions?"+unverifiedQ);
+  const linkedRefs=[...new Set((transactions||[]).map(x=>x.mission_id).filter(Boolean).map(String))];
+  const linked=await Promise.all(linkedRefs.map(async ref=>{
+    const canonical=await resolveMissionId(env,ref);
+    const mq=new URLSearchParams({select:"id,mission_uuid,client_name,client_email,status,payment_status,payment_verified,payment_verified_at,gross_client_quote,estimated_lower,estimated_upper,created_at",id:"eq."+canonical,limit:"1"});
+    const rows=await db(env,"missions?"+mq);
+    return rows?.[0]||null;
   }));
-  return {transactions:transactions||[],missions:missions.filter(Boolean)};
+  const byId=new Map();
+  for(const mission of [...(unverified||[]),...linked.filter(Boolean)]) byId.set(String(mission.id),mission);
+  return {transactions:transactions||[],bank_evidence:bankEvidence||[],missions:[...byId.values()]};
 }
+
 async function login(req,env,rid) {
   const body=await readBody(req);
   const password=typeof body==="string"?body:body?.password;
@@ -243,7 +265,7 @@ async function handle(req,env) {
     if(method==="GET"&&path==="/v1/authority/missions") return ok(req,env,rid,await listMissions(env,url));
     if(method==="POST"&&path==="/v1/authority/settlements/verify") {
       const body=await readBody(req), id=await resolveMissionId(env,requiredString(body.mission_id,"mission_id",160));
-      const evidence=requiredString(body.bank_evidence_id,"bank_evidence_id",80);
+      const evidence=requiredString(body.bank_evidence_id,"bank_evidence_id",80);\n      if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(evidence)) throw new ApiError("AUTHORITY_INVALID_BANK_EVIDENCE_ID","Bank evidence identifier must be a UUID.");
       const amount=requiredNumber(body.actual_settled_amount,"actual_settled_amount");
       const result=await rpc(env,"verify_strategic_authority_settlement",{p_mission_id:id,p_bank_evidence_id:evidence,p_actual_settled_amount:amount});
       await audit(env,auth.actor,"BANK_SETTLEMENT_VERIFIED",id,{bank_evidence_id:evidence,actual_settled_amount:amount},rid);
@@ -264,7 +286,7 @@ async function handle(req,env) {
       if(method==="POST"&&match[2]==="assurance") {
         const id=await resolveMissionId(env,identifier), body=await readBody(req);
         if(!PILLARS.includes(body.pillar)||!STATUSES.includes(body.status)||!SOURCES.includes(body.source_type)) throw new ApiError("AUTHORITY_INVALID_ASSURANCE_INPUT","Pillar, status or source type is not supported.");
-        const source=requiredString(body.source_reference,"source_reference",1000), reason=requiredString(body.reason,"reason",2000);
+        const source=requiredString(body.source_reference,"source_reference",1000), reason=requiredString(body.reason,"reason",2000);\n        if(body.evidence_payload!==undefined && (!body.evidence_payload || typeof body.evidence_payload!=="object" || Array.isArray(body.evidence_payload))) throw new ApiError("AUTHORITY_INVALID_EVIDENCE_PAYLOAD","Evidence payload must be a JSON object.");
         let validUntil=null; if(body.valid_until){const d=new Date(body.valid_until);if(!Number.isFinite(d.getTime())||d.getTime()<=Date.now())throw new ApiError("AUTHORITY_INVALID_VALIDITY_PERIOD","Validity date must be in the future.");validUntil=d.toISOString();}
         const result=await rpc(env,"authority_record_assurance",{p_mission_id:id,p_actor_id:auth.actor.id,p_pillar:body.pillar,p_status:body.status,p_source_type:body.source_type,p_source_reference:source,p_reason:reason,p_valid_until:validUntil,p_evidence_payload:body.evidence_payload||{}});
         await audit(env,auth.actor,"MISSION_ASSURANCE_RECORDED",id,{pillar:body.pillar,status:body.status,source_type:body.source_type,source_reference:source},rid);
