@@ -1,0 +1,12 @@
+name = "authority"
+main = "src/index.js"
+compatibility_date = "2026-12-30"
+workers_dev = true
+
+[vars]
+API_VERSION = "3.1.0"
+SESSION_TTL_MINUTES = "30"
+MAX_BODY_BYTES = "16384"
+
+# Configure SUPABASE_URL and ALLOWED_ORIGINS as Worker variables.
+# Configure SUPABASE_SERVICE_ROLE_KEY with: npx wrangler secret put SUPABASE_SERVICE_ROLE_KEY
