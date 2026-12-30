@@ -33,6 +33,10 @@ Core issues opaque random bearer tokens, stores only lowercase hexadecimal SHA-2
 
 Authority Assist stays separate. It validates Core-issued sessions and owns supplemental compatibility/recovery routes. ICC Operations Lead creation and ICC staff lifecycle belong in Assist, with role-gated provisioning and ICC session validation. Assist must not issue or replace Strategic Authority Core sessions. Core does not create ICC staff accounts.
 
+## Deployment safety
+
+Wrangler deploys this repository as the separate Worker script `authority-core-api`, not the existing production `authority` Worker. Keep Authority Assist pointed at the existing Core API until this replacement passes staging checks. Only then update `AUTHORITY_CORE_URL` in Assist and the Authority app API base as part of a controlled cutover.
+
 ## Configuration
 
 Variables: `SUPABASE_URL`, `ALLOWED_ORIGINS`, optional `AUTHORITY_ADMIN_ROLE`.
