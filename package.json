@@ -1,0 +1,16 @@
+{
+  "name": "15d-authority-core-api",
+  "version": "3.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy:staging": "wrangler deploy --env staging",
+    "deploy": "wrangler deploy",
+    "typecheck": "node --check src/index.js",
+    "test": "node --test"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  }
+}
