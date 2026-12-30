@@ -7,6 +7,7 @@ workers_dev = true
 API_VERSION = "3.1.0"
 SESSION_TTL_MINUTES = "30"
 MAX_BODY_BYTES = "16384"
+AUTHORITY_ADMIN_ROLE = "strategic_lead"
 
-# Configure SUPABASE_URL and ALLOWED_ORIGINS as Worker variables.
-# Configure SUPABASE_SERVICE_ROLE_KEY with: npx wrangler secret put SUPABASE_SERVICE_ROLE_KEY
+# Set SUPABASE_URL and ALLOWED_ORIGINS as Worker variables.
+# Set SUPABASE_SERVICE_ROLE_KEY and AUTHORITY_OPERATIONAL_PASSWORD_HASH as Worker secrets.
