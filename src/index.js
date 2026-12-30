@@ -68,7 +68,13 @@ async function db(env, path, init={}) {
   headers.set("Authorization","Bearer "+env.SUPABASE_SERVICE_ROLE_KEY);
   headers.set("Accept","application/json");
   if (init.body && !headers.has("Content-Type")) headers.set("Content-Type","application/json");
-  const res = await fetch(env.SUPABASE_URL.replace(/\/+$/,"")+"/rest/v1/"+path,{...init,headers});
+  let res;
+  try {
+    res = await fetch(env.SUPABASE_URL.replace(/\/+$/,"")+"/rest/v1/"+path,{...init,headers});
+  } catch (error) {
+    console.error("Authority database network failure",{path});
+    throw new ApiError("AUTHORITY_DATABASE_UNAVAILABLE","Authority database is temporarily unavailable.",503);
+  }
   const raw=await res.text(); let data=null;
   if (raw) { try { data=JSON.parse(raw); } catch { data=raw; } }
   if (!res.ok) {
@@ -245,7 +251,8 @@ async function settlementQueue(env) {
       const rows=await db(env,"missions?"+mq);
       return {mission:rows?.[0]||null,unresolved:null};
     } catch(error) {
-      return {mission:null,unresolved:ref};
+      if (error instanceof ApiError && error.status===404) return {mission:null,unresolved:ref};
+      throw error;
     }
   }));
   const byId=new Map();
